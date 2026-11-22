@@ -203,7 +203,7 @@
       const bad = r.find((x) => x.error);
       if (bad) {
         await engine.run('ROLLBACK;').catch(() => {});
-        const f = explainError(engineId, bad.error!, st.schema);
+        const f = explainError(engineId, bad.error!, st.schema, undefined, app.functions);
         app.toast('error', `Nothing was saved. ${f.message.replace(/`/g, '')}${f.hint ? ' ' + f.hint.replace(/`/g, '') : ''}`);
         return;
       }
@@ -276,7 +276,7 @@
 
   <div class="body">
     {#if error}
-      {@const f = explainError(engineId, error, st?.schema ?? [])}
+      {@const f = explainError(engineId, error, st?.schema ?? [], undefined, app.functions)}
       <div class="error"><b>{f.message.replace(/`/g, '')}</b>{#if f.hint}<br />{f.hint.replace(/`/g, '')}{/if}<details><summary>Original error</summary><pre>{error}</pre></details></div>
     {:else if !info}
       <div class="empty">{st?.status === 'ready' ? `The table ${tab.table} no longer exists.` : 'Loading…'}</div>

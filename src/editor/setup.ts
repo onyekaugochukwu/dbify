@@ -6,7 +6,8 @@ import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, t
 import { lintGutter } from '@codemirror/lint';
 import { sql, SQLite, PostgreSQL, StandardSQL, type SQLNamespace } from '@codemirror/lang-sql';
 import { tags as t } from '@lezer/highlight';
-import type { EngineId, TableInfo } from '../engines/types';
+import type { EngineId, FnInfo, TableInfo } from '../engines/types';
+import { functionSupport } from './functions';
 
 export const KEYWORDS = new Set(
   `SELECT FROM WHERE AND OR NOT IN IS NULL LIKE ILIKE GLOB BETWEEN JOIN INNER LEFT RIGHT FULL OUTER CROSS ON USING
@@ -32,7 +33,7 @@ export const FUNCTIONS = new Set(
 
 const dialects = { sqlite: SQLite, postgres: PostgreSQL, duckdb: PostgreSQL } satisfies Record<EngineId, unknown>;
 
-export function sqlLanguage(engine: EngineId, schema: TableInfo[]): Extension {
+export function sqlLanguage(engine: EngineId, schema: TableInfo[], fns: FnInfo[] = [], upper = true, isSchemaName: (w: string) => boolean = () => false): Extension {
   const ns: SQLNamespace = {};
   for (const tbl of schema) {
     ns[tbl.name] = tbl.columns.map(
@@ -40,7 +41,8 @@ export function sqlLanguage(engine: EngineId, schema: TableInfo[]): Extension {
     );
   }
   const support = sql({ dialect: dialects[engine] ?? StandardSQL, schema: ns, upperCaseKeywords: true });
-  return [support, support.language.data.of({ autocomplete: columnSource(schema) })];
+  const fn = functionSupport(fns, { upper, isSchemaName });
+  return [support, support.language.data.of({ autocomplete: columnSource(schema) }), support.language.data.of({ autocomplete: fn.source }), fn.extension];
 }
 
 /**
@@ -77,7 +79,7 @@ function columnSource(schema: TableInfo[]) {
  * names, words after a dot (alias.column) and words that are names of your
  * own tables or columns (a column called "date" stays "date").
  */
-export function uppercaseKeywords(isSchemaName: (word: string) => boolean): Extension {
+export function uppercaseKeywords(isSchemaName: (word: string) => boolean, isFunction: (word: string) => boolean = () => false): Extension {
   return EditorState.transactionFilter.of((tr) => {
     if (!tr.docChanged || !tr.isUserEvent('input')) return tr;
     const extra: { from: number; to: number; insert: string }[] = [];
@@ -92,7 +94,7 @@ export function uppercaseKeywords(isSchemaName: (word: string) => boolean): Exte
       const word = m[2];
       const upper = word.toUpperCase();
       if (word === upper) return;
-      const isKw = KEYWORDS.has(upper) || (text[0] === '(' && FUNCTIONS.has(upper));
+      const isKw = KEYWORDS.has(upper) || (text[0] === '(' && (FUNCTIONS.has(upper) || isFunction(word.toLowerCase())));
       if (!isKw || isSchemaName(word.toLowerCase())) return;
       const node = syntaxTree(tr.startState).resolveInner(fromA, -1);
       if (/String|Comment|QuotedIdentifier/i.test(node.name)) return;
@@ -148,6 +150,8 @@ export interface EditorOptions {
   doc: string;
   engine: EngineId;
   schema: TableInfo[];
+  functions: FnInfo[];
+  isFunction: (w: string) => boolean;
   dark: boolean;
   upperKeywords: boolean;
   fontSize: number;
@@ -199,9 +203,9 @@ export function createEditor(parent: HTMLElement, o: EditorOptions): EditorView 
         lintGutter(),
         placeholder('Write SQL here, then press Ctrl+Enter to run it.'),
         keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...historyKeymap, ...completionKeymap, indentWithTab]),
-        compartments.language.of(sqlLanguage(o.engine, o.schema)),
+        compartments.language.of(sqlLanguage(o.engine, o.schema, o.functions, o.upperKeywords, o.isSchemaName)),
         compartments.theme.of(themeExtension(o.dark)),
-        compartments.upper.of(o.upperKeywords ? uppercaseKeywords(o.isSchemaName) : []),
+        compartments.upper.of(o.upperKeywords ? uppercaseKeywords(o.isSchemaName, o.isFunction) : []),
         compartments.font.of(fontSize(o.fontSize)),
         EditorView.updateListener.of((u) => {
           if (u.docChanged) o.onChange(u.state.doc.toString());

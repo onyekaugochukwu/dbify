@@ -1,5 +1,7 @@
 // Turns raw engine errors into explanations a beginner can act on.
-import type { EngineId, TableInfo } from '../engines/types';
+import type { EngineId, FnInfo, TableInfo } from '../engines/types';
+import { equivalentHint, otherEnginesWith } from './functions/catalog';
+import { SQLITE_DOCS } from './functions/sqlite-docs';
 
 export interface FriendlyError {
   /** Plain-language explanation. */
@@ -42,7 +44,13 @@ const didYouMean = (word: string, options: string[]) => {
   return c ? `Did you mean \`${c}\`?` : undefined;
 };
 
-export function explainError(engine: EngineId, raw: string, schema: TableInfo[], position?: number): FriendlyError {
+export function explainError(
+  engine: EngineId,
+  raw: string,
+  schema: TableInfo[],
+  position?: number,
+  catalogs: Partial<Record<EngineId, FnInfo[]>> = {},
+): FriendlyError {
   const tables = schema.map((t) => t.name);
   const columns = schema.flatMap((t) => t.columns.map((c) => c.name));
   const first = raw.split('\n')[0].replace(/^(Error: )?/, '');
@@ -114,6 +122,40 @@ export function explainError(engine: EngineId, raw: string, schema: TableInfo[],
       message: 'In PostgreSQL, ROUND(value, digits) only works on NUMERIC values, not floating-point ones.',
       hint: 'Cast it first: `ROUND(value::numeric, 2)`.',
       token: 'round',
+      position,
+    };
+  }
+
+  // ----- unknown function, or a function used with the wrong argument types -----
+  if (
+    (m = /no such function: (\w+)/i.exec(raw)) ||
+    (m = /function (\w+)\(([^)]*)\) does not exist/i.exec(raw)) ||
+    (m = /(?:Scalar|Aggregate|Table|Window) Function with name "?(\w+)"? does not exist/i.exec(raw)) ||
+    (m = /No function matches the given name and argument types '(\w+)\(([^)]*)\)'/i.exec(raw))
+  ) {
+    const name = m[1].toLowerCase();
+    const shown = name.toUpperCase();
+    const argTypes = m[2]?.trim();
+    const fns = catalogs[engine] ?? [];
+    const known = fns.find((f) => f.name === name);
+    if (known) {
+      const forms = known.signatures.slice(0, 3).map((s) => `\`${shown}(${s.args})\``).join(', ');
+      return {
+        message: `\`${shown}\` exists in ${label(engine)}, but not for ${argTypes ? `these types of value (${argTypes})` : 'these arguments'}.`,
+        hint: `It accepts: ${forms}${known.signatures.length > 3 ? ', …' : ''}.${engine === 'postgres' ? ' You may need to convert a value first, e.g. `value::numeric`.' : ''}`,
+        token: name,
+        position,
+      };
+    }
+    const other = otherEnginesWith(name, engine, { ...catalogs, sqlite: catalogs.sqlite ?? Object.keys(SQLITE_DOCS).map((n) => ({ name: n, kind: 'scalar', signatures: [] })) });
+    const hint =
+      equivalentHint(engine, name) ??
+      didYouMean(name, fns.map((f) => f.name)) ??
+      (other.length ? `\`${shown}\` is a ${other.map(label).join(' and ')} function, so it isn't available here.` : undefined);
+    return {
+      message: `${label(engine)} doesn't have a function called \`${shown}\`${other.length ? ` (it's a ${other.map(label).join(' / ')} function)` : ''}.`,
+      hint,
+      token: name,
       position,
     };
   }

@@ -64,11 +64,31 @@ export interface TableData {
   rows: unknown[][];
 }
 
+export interface FnSignature {
+  /** Argument list as text, e.g. "text, integer" or "x, digits". */
+  args: string;
+  ret?: string;
+  /** Description of this particular form, when it differs between forms. */
+  description?: string;
+}
+
+export interface FnInfo {
+  name: string;
+  kind: 'scalar' | 'aggregate' | 'window';
+  signatures: FnSignature[];
+  description?: string;
+  example?: string;
+  /** One of the functions beginners use most. */
+  common?: boolean;
+}
+
 export interface Engine {
   readonly id: EngineId;
   init(saved?: Uint8Array | null): Promise<void>;
   run(sql: string): Promise<StatementResult[]>;
   schema(): Promise<TableInfo[]>;
+  /** Built-in (and user-defined) functions, for autocomplete and help. */
+  functions(): Promise<FnInfo[]>;
   createTables(tables: TableData[]): Promise<void>;
   /** Engines with native file readers (DuckDB) can import some files directly. */
   importNative?(file: File, tableName: string): Promise<boolean>;

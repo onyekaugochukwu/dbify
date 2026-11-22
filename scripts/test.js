@@ -129,6 +129,55 @@ async function suite(browser, url, label) {
   const friendly = await page.$eval('.friendly', (e) => e.textContent).catch(() => '');
   ok(/no column called/.test(friendly) && (await page.$$('.cm-lintRange-error')).length > 0, 'friendly error with underline');
 
+  // ---------- functions: suggestions, argument hints, hover, capitalisation, errors ----------
+  const pgSample = await page.evaluate(async () => (await window.dbify.app.loadSample('postgres', true)).id);
+  await until(page, () => (window.dbify.app.functions.postgres?.length ?? 0) > 300 && (window.dbify.app.functions.sqlite?.length ?? 0) > 100);
+  const counts = await json(page, () => ({ sqlite: window.dbify.app.functions.sqlite.length, postgres: window.dbify.app.functions.postgres.length }));
+  ok(counts.sqlite > 100 && counts.postgres > 500, `function lists loaded from the engines (${JSON.stringify(counts)})`);
+  await page.evaluate((id) => window.dbify.app.newQuery(id, '', 'functions'), pgSample);
+  await sleep(400);
+  await page.click('.cm-content');
+  await page.keyboard.type('select string_', { delay: 15 });
+  await page.waitForSelector('.cm-tooltip-autocomplete', { timeout: 5000 }).catch(() => {});
+  await sleep(300);
+  const fnOptions = await page.$$eval('.cm-tooltip-autocomplete li', (els) => els.map((e) => e.textContent));
+  const fnInfo = await page.$eval('.cm-fn-info', (e) => e.textContent).catch(() => '');
+  ok(fnOptions[0]?.startsWith('STRING_AGG') && /concatenate/i.test(fnInfo), `Postgres suggests STRING_AGG with its arguments and description (${fnOptions.slice(0, 2).join(' | ')})`);
+  await page.keyboard.press('Escape');
+  await selectAll(page);
+  await page.keyboard.type('select round(avg(unit_price), ', { delay: 10 });
+  await sleep(300);
+  const sigHelp = await page.$eval('.cm-fn-help', (e) => e.innerText).catch(() => '');
+  const activeArg = await page.$eval('.cm-fn-help .cm-fn-active', (e) => e.textContent).catch(() => '');
+  ok(/ROUND\(numeric, integer\)/.test(sigHelp) && activeArg === 'integer', `argument hint while typing ROUND( … , highlights the 2nd argument ("${sigHelp.split('\n')[0]}")`);
+  ok((await page.evaluate(() => window.dbify.app.activeTab.sql)).startsWith('SELECT ROUND(AVG('), 'function names are capitalised when you type "("');
+  await page.keyboard.type('2) FROM products;', { delay: 5 });
+  const fnSpan = await page.$('.cm-sql-fn');
+  const box = await fnSpan.boundingBox();
+  await page.mouse.move(box.x + 5, box.y + box.height / 2);
+  await page.waitForSelector('.cm-tooltip-hover .cm-fn-info', { timeout: 5000 }).catch(() => {});
+  ok(!!(await page.$('.cm-tooltip-hover .cm-fn-info')), 'hovering over a function shows its help');
+  await page.screenshot({ path: `test-output/${label}-functions.png` });
+  const hints = await json(page, async (pgId) => {
+    const { app } = window.dbify;
+    const sq = app.databases.find((d) => d.engine === 'sqlite' && d.sample).id;
+    const out = [];
+    for (const [db, sql] of [[pgId, "SELECT strftime('%Y', order_date) FROM orders;"], [sq, "SELECT date_trunc('month', order_date) FROM orders;"]]) {
+      const tab = app.newQuery(db, sql, 'hint');
+      await app.run(app.tabs.find((t) => t.id === tab.id), sql, 0);
+      await new Promise((r) => setTimeout(r, 300));
+      out.push([...document.querySelectorAll('.friendly, .hint')].map((e) => e.textContent.trim()).join(' '));
+      app.closeTab(tab.id);
+    }
+    return out;
+  }, pgSample);
+  ok(/it's a SQLite/.test(hints[0]) && /to_char/.test(hints[0]), `Postgres explains STRFTIME comes from another engine and suggests to_char ("${hints[0].slice(0, 120)}…")`);
+  ok(/PostgreSQL function/.test(hints[1]) && /STRFTIME/.test(hints[1]), `SQLite explains DATE_TRUNC is a PostgreSQL function and suggests STRFTIME`);
+  await page.evaluate((id) => window.dbify.app.newQuery(id, 'CREATE FUNCTION add_vat(price numeric) RETURNS numeric AS $$ SELECT price * 1.075 $$ LANGUAGE sql;', 'udf'), pgSample);
+  await page.evaluate(() => window.dbify.app.run(window.dbify.app.activeTab, window.dbify.app.activeTab.sql, 0));
+  await until(page, () => window.dbify.app.functions.postgres?.some((f) => f.name === 'add_vat'), null, 20000).catch(() => {});
+  ok(await page.evaluate(() => !!window.dbify.app.functions.postgres?.some((f) => f.name === 'add_vat')), 'a function you create yourself appears in suggestions');
+
   // ---------- result search + form view ----------
   await page.evaluate(() => (window.dbify.app.activeTab.sql = 'SELECT * FROM customers ORDER BY customer_id;'));
   await sleep(150);

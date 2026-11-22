@@ -1,7 +1,8 @@
 import initSqlJs from 'sql.js';
 import { displayValue, serveRpc, createTableSql, orderByDependencies, quoteIdent } from './common';
 import { splitStatements } from './sql-split';
-import { MAX_DISPLAY_ROWS, type StatementResult, type TableData, type TableInfo } from './types';
+import { MAX_DISPLAY_ROWS, type FnInfo, type StatementResult, type TableData, type TableInfo } from './types';
+import { SQLITE_DOCS } from '../lib/functions/sqlite-docs';
 
 let SQL: any;
 let db: any;
@@ -102,6 +103,28 @@ serveRpc({
       }
       return { name: n, kind: type === 'view' ? 'view' : 'table', columns, foreignKeys, rowCount } as TableInfo;
     });
+  },
+
+  functions(): FnInfo[] {
+    const r = db.exec(
+      "SELECT name, type, max(narg) FROM pragma_function_list WHERE builtin = 1 AND name GLOB '[a-z]*' AND (name NOT LIKE 'sqlite\\_%' ESCAPE '\\' OR name IN ('sqlite_version', 'sqlite_source_id')) AND name NOT LIKE 'fts%' AND name NOT LIKE 'rtree%' GROUP BY name, type",
+    );
+    const kinds: Record<string, FnInfo['kind']> = { a: 'aggregate', w: 'window', s: 'scalar' };
+    const out = new Map<string, FnInfo>();
+    for (const [name, type, narg] of (r[0]?.values ?? []) as [string, string, number][]) {
+      const doc = SQLITE_DOCS[name];
+      const kind = doc?.kind ?? kinds[type] ?? 'scalar';
+      const prev = out.get(name);
+      if (prev && (prev.kind === 'window' || prev.kind === 'aggregate')) continue;
+      out.set(name, {
+        name,
+        kind,
+        signatures: doc ? doc.sigs.map((args) => ({ args, ret: doc.ret })) : [{ args: narg < 0 ? '…' : Array.from({ length: narg }, (_, i) => `arg${i + 1}`).join(', ') }],
+        description: doc?.d,
+        example: doc?.ex,
+      });
+    }
+    return [...out.values()];
   },
 
   createTables(tables: TableData[]) {

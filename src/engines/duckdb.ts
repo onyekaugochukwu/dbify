@@ -3,7 +3,8 @@ import { loadAsset } from '../lib/assets';
 import { gunzip, gzip, isGzip, tar, untar } from '../lib/tar';
 import { createTableSql, displayValue, orderByDependencies, quoteIdent, quoteLiteral, toCsv } from './common';
 import { leadingKeyword, splitStatements } from './sql-split';
-import { MAX_DISPLAY_ROWS, type Engine, type StatementResult, type TableData, type TableInfo } from './types';
+import { MAX_DISPLAY_ROWS, type Engine, type FnInfo, type StatementResult, type TableData, type TableInfo } from './types';
+import { groupOverloads } from '../lib/functions/catalog';
 
 type Conn = duckdb.AsyncDuckDBConnection;
 
@@ -151,6 +152,39 @@ export class DuckDBEngine implements Engine {
       });
     }
     return out;
+  }
+
+  async functions(): Promise<FnInfo[]> {
+    const rows = await this.rows<{ name: string; kind: string; description: string | null; parameters: unknown; parameter_types: unknown; return_type: string | null; examples: unknown }>(
+      `SELECT function_name AS name, function_type AS kind, description, parameters, parameter_types, return_type, examples
+         FROM duckdb_functions()
+        WHERE function_type IN ('scalar', 'aggregate', 'macro')
+          AND regexp_matches(function_name, '^[a-z][a-z0-9_]*$')
+          AND schema_name IN ('main', 'pg_catalog')
+          AND NOT function_name LIKE 'pg\\_%' ESCAPE '\\'`,
+    ).catch(() => this.rows<{ name: string; kind: string; description: null; parameters: unknown; parameter_types: unknown; return_type: string | null; examples: null }>(
+      `SELECT function_name AS name, function_type AS kind, NULL AS description, parameters, parameter_types, return_type, NULL AS examples
+         FROM duckdb_functions() WHERE function_type IN ('scalar', 'aggregate', 'macro')`,
+    ));
+    const list = (v: unknown): string[] => (v == null ? [] : Array.from(v as Iterable<unknown>, (x) => String(x)));
+    return groupOverloads(
+      rows
+        .filter((r) => !/^__|^array_\w+_operator$/.test(r.name))
+        .map((r) => {
+          const names = list(r.parameters);
+          const types = list(r.parameter_types);
+          const args = names.map((n, i) => (types[i] && types[i] !== 'ANY' ? `${n} ${types[i].toLowerCase()}` : n)).join(', ');
+          const ex = list(r.examples)[0];
+          return {
+            name: r.name,
+            kind: r.kind === 'aggregate' ? ('aggregate' as const) : ('scalar' as const),
+            args,
+            ret: r.return_type ? r.return_type.toLowerCase() : undefined,
+            description: r.description,
+            example: ex,
+          };
+        }),
+    );
   }
 
   private tempName(ext: string) {

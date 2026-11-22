@@ -1,4 +1,5 @@
-import { createEngine, ENGINE_META, type DbMeta, type Engine, type EngineId, type StatementResult, type TableData, type TableInfo } from './engines';
+import { createEngine, ENGINE_META, type DbMeta, type Engine, type EngineId, type FnInfo, type StatementResult, type TableData, type TableInfo } from './engines';
+import { withExtras } from './lib/functions/catalog';
 import { isReadOnly, splitStatements } from './engines/sql-split';
 import { parseFile, safeIdentifier, tableNameFromFile } from './lib/import-file';
 import { loadSaved, saveBytes, clearSaved, loadJson, saveJson } from './lib/persist';
@@ -88,6 +89,9 @@ class AppState {
   history = $state<HistoryEntry[]>(loadJson('history', []));
   dialog = $state<Dialog | null>(null);
   started = $state(false);
+  /** Each engine's functions, loaded the first time one of its databases starts. */
+  functions = $state<Partial<Record<EngineId, FnInfo[]>>>({});
+  private loadingFunctions = new Set<EngineId>();
 
   private instances = new Map<string, Promise<Engine>>();
   private saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -227,6 +231,7 @@ class AppState {
         }
         this.dbs[id].status = 'ready';
         await this.refreshSchema(id, engine);
+        this.loadFunctions(meta.engine, engine);
         return engine;
       })();
       p.catch((e) => {
@@ -238,6 +243,17 @@ class AppState {
       this.instances.set(id, p);
     }
     return this.instances.get(id)!;
+  }
+
+  private async loadFunctions(engineId: EngineId, engine: Engine) {
+    if (this.functions[engineId] || this.loadingFunctions.has(engineId)) return;
+    this.loadingFunctions.add(engineId);
+    try {
+      this.functions[engineId] = withExtras(engineId, await engine.functions());
+    } catch (e) {
+      console.warn('Could not list functions', e);
+      this.loadingFunctions.delete(engineId);
+    }
   }
 
   async refreshSchema(id: string, engine?: Engine) {
@@ -368,6 +384,13 @@ class AppState {
       tab.view = failed || !lastRows.length ? 'messages' : 'results';
       this.addHistory(tab, text, !failed, results.reduce((a, r) => a + r.ms, 0));
       if (results.some((r) => !r.error && !isReadOnly(r.sql))) await this.afterChange(tab.dbId, engine);
+      // A new user-defined function or macro should show up in suggestions straight away.
+      if (results.some((r) => !r.error && /^\s*CREATE\s+(OR\s+REPLACE\s+)?(FUNCTION|MACRO)\b/i.test(r.sql))) {
+        const id = this.engineOf(tab.dbId);
+        delete this.functions[id];
+        this.loadingFunctions.delete(id);
+        this.loadFunctions(id, engine);
+      }
     } catch (e: any) {
       tab.results = [{ sql: text, offset: 0, ms: 0, error: String(e?.message ?? e) }];
       tab.view = 'messages';

@@ -1,5 +1,5 @@
 import { rpcClient } from './common';
-import type { Engine, EngineId, StatementResult, TableData, TableInfo } from './types';
+import type { Engine, EngineId, FnInfo, StatementResult, TableData, TableInfo } from './types';
 
 /** An engine whose database lives in a dedicated Web Worker. */
 export class WorkerEngine implements Engine {
@@ -21,6 +21,9 @@ export class WorkerEngine implements Engine {
   }
   schema() {
     return this.call<TableInfo[]>('schema');
+  }
+  functions() {
+    return this.call<FnInfo[]>('functions');
   }
   createTables(tables: TableData[]) {
     return this.call<void>('createTables', tables);

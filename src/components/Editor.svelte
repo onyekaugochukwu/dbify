@@ -12,12 +12,13 @@
   import type { EditorView } from '@codemirror/view';
   import { setDiagnostics, type Diagnostic } from '@codemirror/lint';
   import { createEditor, compartments, sqlLanguage, themeExtension, uppercaseKeywords, fontSize as fontSizeExt } from '../editor/setup';
-  import type { EngineId, TableInfo } from '../engines/types';
+  import type { EngineId, FnInfo, TableInfo } from '../engines/types';
 
   let {
     doc,
     engine,
     schema,
+    functions = [],
     dark,
     upperKeywords,
     fontSize,
@@ -30,6 +31,7 @@
     doc: string;
     engine: EngineId;
     schema: TableInfo[];
+    functions?: FnInfo[];
     dark: boolean;
     upperKeywords: boolean;
     fontSize: number;
@@ -43,9 +45,13 @@
   let host: HTMLDivElement;
   let view: EditorView | undefined;
   let names = new Set<string>();
+  let fnNames = new Set<string>();
 
   $effect(() => {
     names = new Set(schema.flatMap((t) => [t.name.toLowerCase(), ...t.columns.map((c) => c.name.toLowerCase())]));
+  });
+  $effect(() => {
+    fnNames = new Set(functions.map((f) => f.name));
   });
 
   function runText(mode: 'auto' | 'statement') {
@@ -69,6 +75,8 @@
       doc,
       engine,
       schema,
+      functions,
+      isFunction: (w) => fnNames.has(w),
       dark,
       upperKeywords,
       fontSize,
@@ -103,13 +111,13 @@
     }
   });
   $effect(() => {
-    view?.dispatch({ effects: compartments.language.reconfigure(sqlLanguage(engine, schema)) });
+    view?.dispatch({ effects: compartments.language.reconfigure(sqlLanguage(engine, schema, functions, upperKeywords, (w) => names.has(w))) });
   });
   $effect(() => {
     view?.dispatch({ effects: compartments.theme.reconfigure(themeExtension(dark)) });
   });
   $effect(() => {
-    view?.dispatch({ effects: compartments.upper.reconfigure(upperKeywords ? uppercaseKeywords((w) => names.has(w)) : []) });
+    view?.dispatch({ effects: compartments.upper.reconfigure(upperKeywords ? uppercaseKeywords((w) => names.has(w), (w) => fnNames.has(w)) : []) });
   });
   $effect(() => {
     view?.dispatch({ effects: compartments.font.reconfigure(fontSizeExt(fontSize)) });

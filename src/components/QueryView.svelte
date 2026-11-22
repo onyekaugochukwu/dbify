@@ -35,7 +35,7 @@
   const exercise = $derived(tab.exerciseId ? exercises.find((e) => e.id === tab.exerciseId) : undefined);
 
   function explain(r: StatementResult) {
-    return explainError(engineId, r.error ?? '', schema, r.errorPosition);
+    return explainError(engineId, r.error ?? '', schema, r.errorPosition, app.functions);
   }
 
   // Underline the error in the editor.
@@ -181,6 +181,7 @@
         doc={tab.sql}
         engine={engineId}
         {schema}
+        functions={app.functions[engineId] ?? []}
         dark={app.settings.theme === 'dark'}
         upperKeywords={app.settings.upperKeywords}
         fontSize={app.settings.fontSize}

@@ -1,7 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
 import { displayValue, serveRpc, createTableSql, orderByDependencies, quoteIdent, toCsv } from './common';
 import { splitStatements } from './sql-split';
-import { MAX_DISPLAY_ROWS, type StatementResult, type TableData, type TableInfo } from './types';
+import { MAX_DISPLAY_ROWS, type FnInfo, type StatementResult, type TableData, type TableInfo } from './types';
+import { groupOverloads } from '../lib/functions/catalog';
 
 let pg: PGlite;
 let modules: { pglite: WebAssembly.Module; initdb: WebAssembly.Module; data: Blob };
@@ -120,6 +121,31 @@ serveRpc({
       });
     }
     return tables;
+  },
+
+  async functions(): Promise<FnInfo[]> {
+    // Built-in functions minus PostgreSQL's internal plumbing (type I/O,
+    // operator implementations, index support), plus the user's own functions.
+    const r = await pg.query<{ name: string; kind: string; args: string; ret: string; description: string | null }>(
+      `SELECT p.proname AS name, p.prokind AS kind, pg_get_function_arguments(p.oid) AS args,
+              pg_get_function_result(p.oid) AS ret, d.description
+         FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         LEFT JOIN pg_description d ON d.objoid = p.oid AND d.classoid = 'pg_proc'::regclass
+        WHERE (n.nspname = 'public'
+               OR (n.nspname = 'pg_catalog'
+                   AND p.prokind IN ('f', 'a', 'w')
+                   AND p.proname ~ '^[a-z][a-z0-9_]*$'
+                   AND p.proname !~ '^(pg_|ts_|gin|gist|brin|hash|bt|spg|binary_upgrade|range_|multirange|txid_|xid|regclass|anyarray|array_(send|recv|in|out)|record_|tsm_|heap_|amvalidate|satisfies_)'
+                   AND p.prorettype <> 'internal'::regtype
+                   AND NOT ('internal'::regtype::oid = ANY (p.proargtypes::oid[]))
+                   AND p.proname !~ '_(finalfn|transfn|serialize|deserialize|combine|support|accum|avg_accum)$'
+                   AND p.prorettype <> 'trigger'::regtype
+                   AND coalesce(d.description, '') !~* '^(implementation of|I/O|internal|deprecated)'))
+        ORDER BY p.proname`,
+    );
+    const kinds: Record<string, FnInfo['kind']> = { a: 'aggregate', w: 'window' };
+    return groupOverloads(r.rows.map((x) => ({ name: x.name, kind: kinds[x.kind] ?? 'scalar', args: x.args, ret: x.ret, description: x.description })));
   },
 
   async createTables(tables: TableData[]) {
