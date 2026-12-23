@@ -28,6 +28,10 @@
 - **Lessons**: the fictional *Naija Mart* online-store database (customers, products, orders, order items, payments) and 22 exercises from `SELECT *` to window functions, with hints, answers and automatic answer checking. Every answer runs unchanged on all three engines.
 - Dark and light themes.
 
+## Runner mode (PairPal)
+
+Opened as `…/dbify/?pair=runner` inside another page, dbify shows no window. It runs SQL that the page sends with `postMessage`, on a database that starts with the Naija Mart sample tables (SQLite by default; the page can ask for DuckDB or PostgreSQL), and sends back results as tables, row counts, and errors with their plain-English explanation. A CSV, Excel or JSON file sent to it becomes a table. [Accord](https://github.com/onyekaugochukwu/accord)'s PairPal uses this mode to run a shared SQL session in the host's browser. pycode (Python) and arr (R) use the same messages; `src/pair/runner.ts` describes them.
+
 ## For teachers
 
 - Students need nothing but a browser. Chrome and Edge on Windows, macOS, Linux and ChromeOS are tested; Firefox and Safari should work.
