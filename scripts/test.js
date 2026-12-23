@@ -4,6 +4,7 @@
 // Run `npm run build` first. Set CHROME=/path/to/chrome if needed.
 import puppeteer from 'puppeteer-core';
 import http from 'node:http';
+import * as PARENT_HTTP from 'node:http';
 import { readFileSync, existsSync, statSync, mkdirSync } from 'node:fs';
 import { join, extname, resolve } from 'node:path';
 
@@ -393,6 +394,17 @@ try {
   const base = `http://localhost:${server.address().port}/`;
   await suite(browser, base, 'hosted');
   await migration(browser, base);
+  console.log('\nRunner mode (PairPal in Accord)');
+  {
+    const runner = await runnerPage(browser, base);
+    ok(runner.ready?.lang === 'sql' && runner.ready.tables?.includes('orders'), 'the runner says hello with the sample tables');
+    const a = await runner.run('a', 'SELECT COUNT(*) AS n FROM customers;');
+    const table = a.find((m) => m.type === 'display')?.data['application/vnd.pair.table+json'];
+    ok(table?.columns[0]?.name === 'n' && table.rows.length === 1, 'a query sent to the runner comes back as a table');
+    const b = await runner.run('b', 'SELECT nam FROM customers;');
+    ok(b.some((m) => m.type === 'display' && /no column called `nam`/.test(m.data['text/markdown'] ?? '')), 'errors come back with their explanation');
+    await runner.close();
+  }
   server.close();
   await suite(browser, 'file://' + resolve('dist-single/index.html'), 'single-file');
 } finally {
@@ -400,3 +412,34 @@ try {
 }
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed');
 process.exit(failures ? 1 : 0);
+
+/** Runner mode (?pair=runner), the way Accord's PairPal embeds the app: from a page on another address. */
+async function runnerPage(browser, appUrl) {
+  const parentServer = PARENT_HTTP.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html' });
+    res.end(`<!doctype html><iframe id=f src="${appUrl}?pair=runner"></iframe><script>
+      window.msgs = []; addEventListener('message', (e) => e.data?.pp === 1 && msgs.push(e.data));
+      window.send = (m) => document.getElementById('f').contentWindow.postMessage({ pp: 1, ...m }, '*');
+    </script>`);
+  });
+  await new Promise((r) => parentServer.listen(0, '127.0.0.1', r));
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${parentServer.address().port}/`);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let ready = null;
+  for (let i = 0; i < 240 && !ready; i++) {
+    await page.evaluate(() => send({ type: 'hello' }));
+    await wait(500);
+    ready = await page.evaluate(() => msgs.find((m) => m.type === 'ready') ?? null);
+  }
+  const run = async (id, code) => {
+    await page.evaluate((id, code) => send({ type: 'run', id, code }), id, code);
+    for (let i = 0; i < 600; i++) {
+      const out = await page.evaluate((id) => (msgs.some((m) => m.type === 'done' && m.id === id) ? msgs.filter((m) => m.id === id) : null), id);
+      if (out) return out;
+      await wait(100);
+    }
+    return [];
+  };
+  return { ready, run, close: async () => (await page.close(), parentServer.close()) };
+}
